@@ -1,8 +1,12 @@
 ﻿using UnityEngine;
+using Unity.Netcode.Components;
+
 #if ENABLE_INPUT_SYSTEM
 using UnityEngine.InputSystem;
 #endif
 using Unity.Netcode;
+using System.Collections.Generic;
+
 
 /* Note: animations are called via the controller for both the character and capsule using animator null checks
  */
@@ -123,6 +127,8 @@ namespace StarterAssets
             }
         }
 
+        private readonly NetworkVariable<bool> canMove = new NetworkVariable<bool>(false, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Server);
+        private static readonly HashSet<ThirdPersonController> serverSpawnedPlayers = new HashSet<ThirdPersonController>();
 
         private void Awake()
         {
@@ -155,10 +161,8 @@ namespace StarterAssets
 
         private void Update()
         {
-            if (!IsOwner)
-            {
+            if (!IsOwner || !canMove.Value)
                 return;
-            }
 
             _hasAnimator = TryGetComponent(out _animator);
 
@@ -169,10 +173,8 @@ namespace StarterAssets
 
         private void LateUpdate()
         {
-            if (!IsOwner)
-            {
+            if (!IsOwner || !canMove.Value)
                 return;
-            }
 
             CameraRotation();
         }
@@ -402,13 +404,59 @@ namespace StarterAssets
 
         public override void OnNetworkSpawn()
         {
-        #if ENABLE_INPUT_SYSTEM
+            if (IsServer)
+            {
+                serverSpawnedPlayers.Add(this);
+
+                if (serverSpawnedPlayers.Count >= 2)
+                {
+                    foreach (ThirdPersonController player in serverSpawnedPlayers)
+                        player.canMove.Value = true;
+                }
+            }
+
+         #if ENABLE_INPUT_SYSTEM
             _playerInput = GetComponent<PlayerInput>();
             if (_playerInput != null)
-            {
                 _playerInput.enabled = IsOwner;
-            }
-        #endif
+         #endif
+        }
+
+        public override void OnNetworkDespawn()
+        {
+            if (IsServer)
+                serverSpawnedPlayers.Remove(this);
+        }
+
+        [ClientRpc]
+        public void TeleportOwnerClientRpc(Vector3 position, ClientRpcParams clientRpcParams = default)
+        {
+            if (!IsOwner)
+                return;
+
+            CharacterController controller = GetComponent<CharacterController>();
+            NetworkTransform networkTransform = GetComponent<NetworkTransform>();
+
+            if (controller == null || networkTransform == null)
+                return;
+
+            controller.enabled = false;
+            networkTransform.Teleport(position, transform.rotation, transform.localScale);
+            controller.enabled = true;
+        }
+
+        [ClientRpc]
+        public void ShowInteractionUIClientRpc(
+            int canvasIndex,
+            ClientRpcParams clientRpcParams = default)
+        {
+            if (!IsOwner)
+                return;
+
+            UIController uiController = FindFirstObjectByType<UIController>();
+
+            if (uiController != null)
+                uiController.ShowInteractionUI(canvasIndex);
         }
     }
 }
